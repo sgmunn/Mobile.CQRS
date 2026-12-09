@@ -44,8 +44,9 @@ define the starting point for a separate implementation.
 
 ## Git-backed knowledge graph example
 
-The [graph sample](Samples/GitKnowledgeGraph/README.md) rebuilds nodes and backlinks from a fresh Git
-clone. Its integration tests exercise independent edits, competing renames and dangling links across branches.
+The [graph sample](Samples/GitKnowledgeGraph/README.md) commits immutable commands with their authors,
+observed revisions, reasons and outcomes. A fresh clone rebuilds nodes, backlinks and concurrent comments.
+Competing names remain visible until an explicit resolution records the decision.
 
 ## Offline recovery example
 

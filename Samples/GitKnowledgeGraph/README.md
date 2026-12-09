@@ -1,44 +1,65 @@
 # Git-backed knowledge graph
 
-This .NET 10 sample uses Mobile.CQRS commands to name nodes, add directed relationships and retire nodes. Each node owns its outgoing links and has its own versioned event stream. A local bare Git repository stores the canonical history. A separate SQLite projection answers backlink queries.
+Each request to change a node gets one immutable Git file. Two people can comment on the same node from the same starting revision, merge their branches with ordinary Git, then rebuild both comments and their provenance in a fresh clone. Mobile.CQRS executes the typed commands. SQLite holds the disposable query tables.
 
-## Run the fresh-clone example
+## Run the example
 
-With Git on PATH and the solution's usual SQLite dependency installed, run these commands from the solution root. Choose an empty directory for the demo.
-
-```sh
-dotnet run --project Samples/GitKnowledgeGraph -- demo /tmp/cqrs-graph-demo
-```
-
-The sample creates two nodes in an offline author's database, syncs them to `graph.git`, makes an independent Git clone and builds a new `projection.db`. It prints the source name, relationship and target ID for `Knowledge graph --depends-on--> Mobile.CQRS`. To repeat the rebuild from that clone and query it yourself, substitute the printed target UUID below.
+With .NET 10, Git and native SQLite installed, run this from the solution root.
 
 ```sh
-dotnet run --project Samples/GitKnowledgeGraph -- rebuild /tmp/cqrs-graph-demo/clone /tmp/cqrs-graph-demo/second.db
-dotnet run --project Samples/GitKnowledgeGraph -- backlinks /tmp/cqrs-graph-demo/second.db TARGET_UUID
+demo_dir=$(mktemp -d)
+dotnet run --project Samples/GitKnowledgeGraph -- demo "$demo_dir"
 ```
 
-Rebuild reads the checked-out commit by hash. It discovers nodes directly from Git and replaces the projection in one SQLite transaction. The fresh-clone test deletes both the origin and the author's database before the first query. The following filter runs the Git integration tests.
+The demo creates two nodes and a backlink, forks a topic branch, and records a comment and a proposed name on each branch. It merges them, rebuilds a fresh clone, and prints both comments and both proposed names. A final command resolves the name. The output includes the merged commit, node IDs and resolved commit so you can inspect either point in history.
+
+To inspect the conflict as it was before resolution, use the printed merge hash and graph node ID in the commands below. Use the library node ID for the backlink query.
 
 ```sh
-dotnet test Mobile.CQRS.sln --filter FullyQualifiedName~GitGraphTests
+git -C "$demo_dir/clone" switch --detach MERGE_HASH
+dotnet run --project Samples/GitKnowledgeGraph -- rebuild "$demo_dir/clone" "$demo_dir/at-merge.db"
+dotnet run --project Samples/GitKnowledgeGraph -- conflicts "$demo_dir/at-merge.db" GRAPH_NODE_ID
+dotnet run --project Samples/GitKnowledgeGraph -- comments "$demo_dir/at-merge.db" GRAPH_NODE_ID
+dotnet run --project Samples/GitKnowledgeGraph -- backlinks "$demo_dir/at-merge.db" LIBRARY_NODE_ID
+dotnet run --project Samples/GitKnowledgeGraph -- history "$demo_dir/projection.db" GRAPH_NODE_ID
 ```
 
-## What Git stores
+## What a command records
 
-Each accepted sync batch introduces a file such as `batches/<node-uuid>/0000000002.json`, where the number is the first event version in the batch. It contains the operation ID, expected stream version and frozen event envelopes. The committed batch also serves as the durable receipt. Retrying an identical operation succeeds even if the stream has advanced. Reusing its operation ID with different data fails.
+`commands/v1/<command-id>.json` holds the typed request, target node, requester, UTC request time, exact Git commit they observed, and an optional reason or reference. The same file contains either the emitted event or a refusal code. For example, a rename issued while two different names are visible produces a durable `name-resolution-required` refusal. The author's text explains why they asked. The recorded outcome explains what the graph did. The requester field is supplied by the caller.
 
-A writer checks the receipt and expected version against one commit, appends in a private clone and pushes only if the branch still points to that commit. After a race it reads the new head and repeats the checks. The repository UUID and branch name together identify a sync endpoint. Use a separate local client database when trying another branch.
+Prepare a request against the revision the caller actually viewed. Supply its full commit hash as `observedCommit` when working from an earlier checkout. Omitting it captures the branch head at preparation time. Keep that exact request for retries. The command ID also identifies the comment or other single effect. Accepted events use the request's ID and timestamp, so two disconnected branches accepting the same frozen request create identical files.
 
-## Which branches can merge?
+```csharp
+var request = endpoint.Prepare(new AddComment(nodeId, "The backlink works."), "Lin", "review 8");
+CommandRecord receipt = endpoint.Submit(request);
+endpoint.Submit(request); // returns the stored outcome, even after later commits
+```
 
-| Edits since the fork | Git result | Graph result |
-| --- | --- | --- |
-| Rename A on one branch and B on the other | Clean merge | Both names replay. |
-| Rename A differently on both branches | Both add the file for A's next version. Git reports a conflict. | Picking either file drops an accepted batch from one parent. The history check rejects that resolution. |
-| Retire B on one branch and add A → B on the other | Clean merge because the files belong to different nodes. | Each parent is valid. The merged graph has a dangling link, so rebuild rejects it and preserves the prior projection. |
+Submitting the same ID with changed intent, author, rationale or base fails. If two disconnected repositories accepted different payloads under one ID, Git reports a file conflict. Taking one side would discard a parent's immutable record, so rebuild rejects that merge. Writers use a private clone and a compare-and-swap push. After a race the writer keeps the original observed commit when deciding a previously unseen request.
 
-Short-lived branches are practical for changes to distinct nodes or subgraphs. Before publishing, make a candidate merge commit on a disposable branch and run `rebuild` against that commit in a full clone. A successful replay checks stream integrity, preserves immutable batch files across both parents, and validates every live link target. The checked-out commit matters because an uncommitted merge still has the old `HEAD`.
+## How a merge reads
 
-For competing edits to the same node, start from the accepted history and apply the intended change as a new command. Two additions of different links on the same source might be safe to replay after checking the current graph. Two different names for one node need a choice. The sample detects these conflicts and leaves that choice to the caller. Force-pushing published graph branches can strand clients with an acknowledged history that no longer exists.
+The sample borrows the union of immutable operations from git-bug. Per-node histories use a logical clock one greater than the maximum visible on the node at the observed commit, including refusals. Concurrent ties sort by command ID. This gives a reproducible display order while keeping the name decision explicit. [git-bug operation-based CRDT](https://github.com/git-bug/spec#operation-based-crdt)
 
-The adapter is sized for a proof of concept. It runs local Git processes, clones for each write and scans retained batches on reads. Shared branches need a publication check if every published tip must satisfy the graph-wide rules. Per-stream sync checks alone permit a temporary dangling target while several nodes are being imported.
+| Edits since the fork | Result after Git merge and replay |
+| --- | --- |
+| Add two comments to one node | Both comments appear exactly once, with their respective authors, reasons and bases. |
+| Add links to two different targets from one node | Both links appear. Identical relationships occupy one edge while the original requests remain in history. |
+| Propose different names for one node | Both commands and their outcomes survive. The current name is NULL. The conflicts query returns the active proposals with provenance. |
+| Resolve both name proposals | A new `ResolveName` identifies the contender IDs and supplies the chosen name. It supersedes exactly those observed proposals. A concurrent, unseen proposal remains a contender. |
+| Retire B while another branch links A to B | Git can merge both records. Graph validation rejects the dangling link and rolls back the entire projection rebuild, including its audit tables. |
+
+An accepted name records the proposal IDs it supersedes. Sequential renames replace the name their author saw. Concurrent proposals with identical text agree on a value. Concurrent proposals with different text require explicit resolution. Retirement removes a node and its outgoing links from the live graph. All command records remain available in its history.
+
+## Scope and verification
+
+Rebuild reads the committed tree from a full clone, checks append-only files across merge parents, verifies receipts against their recorded base, and applies the saved effects. SQLite is rebuilt in a single transaction. A legacy graph containing `batches/` still rebuilds with the original linear event-stream reader. New command histories and legacy event batches occupy separate repositories because the older records cannot supply the original request or its author.
+
+The adapter uses local bare Git endpoints, scans retained records and clones for writes. The following filter runs the legacy batch and command-format integration tests.
+
+```sh
+dotnet test Mobile.CQRS.sln --filter FullyQualifiedName~GitKnowledgeGraph
+```
+
+The fresh-clone command test removes the origin, the offline peer and the merge checkout before rebuilding. It checks the two comments, both authors and reasons, their shared observed revision, and the backlink. Other tests cover concurrent writers, duplicate identities, refusal receipts, resolution, late delivery and rollback on a dangling link.
