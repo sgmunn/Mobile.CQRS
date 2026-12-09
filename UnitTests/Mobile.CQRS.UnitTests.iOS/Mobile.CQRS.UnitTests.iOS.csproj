@@ -11,6 +11,7 @@
     <ProjectReference Include="../../Core/Mobile.CQRS.Portable/Mobile.CQRS.Portable.csproj" />
     <ProjectReference Include="../../Platform/Mobile.CQRS.iOS/Mobile.CQRS.iOS.csproj" />
     <ProjectReference Include="../../Samples/OfflineSync/OfflineSync.csproj" />
+    <ProjectReference Include="../../Samples/GitKnowledgeGraph/GitKnowledgeGraph.csproj" />
     <None Include="../../Contracts/v1/*.json" Link="Contracts/v1/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
