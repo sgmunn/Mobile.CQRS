@@ -42,6 +42,12 @@ original defect reproductions have all been replaced by desired-behavior tests.
 The [Rust port plan](docs/RUST_PORT.md) and [shared fixtures](Contracts/README.md)
 define the starting point for a separate implementation.
 
+## Git-backed knowledge graph example
+
+The [graph sample](Samples/GitKnowledgeGraph/README.md) commits immutable commands with their authors,
+observed revisions, reasons and outcomes. A fresh clone rebuilds nodes, backlinks and concurrent comments.
+Competing names remain visible until an explicit resolution records the decision.
+
 ## Offline recovery example
 
 [Samples/OfflineSync](Samples/OfflineSync) runs a stock aggregate through two-client
