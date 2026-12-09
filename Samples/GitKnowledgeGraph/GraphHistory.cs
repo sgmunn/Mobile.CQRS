@@ -20,13 +20,20 @@ internal sealed class GraphHistory
         return $"batches/{batch.AggregateId:D}/{position}{suffix}";
     }
 
-    internal static GraphHistory Load(string repo, string commit, CancellationToken token = default)
+    internal static void CheckImmutable(string repo, string commit)
     {
         // Compare merges to every parent: choosing "ours" can silently erase an acknowledged batch.
         var rewrites = Git.Run(repo, "log", "--full-history", "--diff-merges=separate", "--no-renames",
-            "--format=", "--name-only", "--diff-filter=DMT", commit, "--", "graph-id", "batches");
+            "--format=", "--name-only", "--diff-filter=DMT", commit, "--", "graph-id", "batches", "commands");
         if (rewrites.Length != 0)
             throw new InvalidDataException($"Graph history changed or removed an immutable file: {rewrites.Split('\n')[0]}");
+    }
+
+    internal static GraphHistory Load(string repo, string commit, CancellationToken token = default)
+    {
+        if (Git.Run(repo, "ls-tree", "--name-only", commit, "--", "commands").Length > 0)
+            throw new InvalidDataException("This graph stores commands. Use the command API to read and extend it.");
+        CheckImmutable(repo, commit);
         var history = new GraphHistory();
         var paths = Git.Run(repo, "ls-tree", "-rz", "--name-only", commit, "--", "batches");
         // Git tree order puts each node's batches in version order, with empty receipts first at a position.
